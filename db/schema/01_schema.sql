@@ -55,27 +55,37 @@ CREATE TABLE restaurant (
     description text NOT NULL,
     work_start time NOT NULL,
     work_end time NOT NULL,
-    company_details text NOT NULL,
+    inn varchar(12) NOT NULL,
+    ogrn varchar(13) NOT NULL,
+    settlement_account varchar(20) NOT NULL,
     rating numeric(3,2),
     status restaurant_status NOT NULL,
     CONSTRAINT restaurant_address_key UNIQUE (address_id),
+    CONSTRAINT restaurant_inn_key UNIQUE (inn),
+    CONSTRAINT restaurant_ogrn_key UNIQUE (ogrn),
     CONSTRAINT restaurant_address_fk FOREIGN KEY (address_id) REFERENCES address (address_id),
     CONSTRAINT restaurant_name_present CHECK (restaurant_name ~ '[^[:space:]]'),
     CONSTRAINT restaurant_description_present CHECK (description ~ '[^[:space:]]'),
-    CONSTRAINT restaurant_details_present CHECK (company_details ~ '[^[:space:]]'),
+    CONSTRAINT restaurant_inn_format CHECK (inn ~ '^([0-9]{10}|[0-9]{12})$'),
+    CONSTRAINT restaurant_ogrn_format CHECK (ogrn ~ '^[0-9]{13}$'),
+    CONSTRAINT restaurant_account_format CHECK (settlement_account ~ '^[0-9]{20}$'),
     CONSTRAINT restaurant_work_hours CHECK (work_end > work_start),
     CONSTRAINT restaurant_rating_range CHECK (rating BETWEEN 0 AND 5)
 );
 
 CREATE TABLE courier (
     courier_id uuid PRIMARY KEY DEFAULT exts.uuid_generate_v4(),
-    fio varchar(160) NOT NULL,
+    last_name varchar(80) NOT NULL,
+    first_name varchar(80) NOT NULL,
+    patronymic varchar(80),
     phone_number varchar(32) NOT NULL,
     status courier_status NOT NULL,
     hire_date date NOT NULL,
     dismissal_date date,
     coefficient numeric(4,3) NOT NULL DEFAULT 0.1,
-    CONSTRAINT courier_fio_present CHECK (fio ~ '[^[:space:]]'),
+    CONSTRAINT courier_last_name_present CHECK (last_name ~ '[^[:space:]]'),
+    CONSTRAINT courier_first_name_present CHECK (first_name ~ '[^[:space:]]'),
+    CONSTRAINT courier_patronymic_present CHECK (patronymic ~ '[^[:space:]]'),
     CONSTRAINT courier_phone_present CHECK (phone_number ~ '[^[:space:]]'),
     CONSTRAINT courier_dismissal_required CHECK (status <> 'уволен' OR dismissal_date IS NOT NULL),
     CONSTRAINT courier_dismissal_order CHECK (dismissal_date >= hire_date),
@@ -86,7 +96,7 @@ CREATE TABLE courier_pay (
     year integer NOT NULL,
     month integer NOT NULL,
     courier_id uuid NOT NULL,
-    amount numeric(14,2) NOT NULL,
+    amount numeric(8,2) NOT NULL,
     coefficient_used numeric(4,3) NOT NULL,
     PRIMARY KEY (year, month, courier_id),
     CONSTRAINT courier_pay_courier_fk FOREIGN KEY (courier_id) REFERENCES courier (courier_id),
@@ -105,7 +115,7 @@ CREATE TABLE product (
     product_id uuid PRIMARY KEY DEFAULT exts.uuid_generate_v4(),
     product_name varchar(120) NOT NULL,
     product_category_id uuid NOT NULL,
-    price numeric(14,2) NOT NULL,
+    price numeric(6,2) NOT NULL,
     restaurant_id uuid NOT NULL,
     photo_url text,
     rating numeric(3,2),
@@ -123,15 +133,15 @@ CREATE TABLE product (
 
 CREATE TABLE "order" (
     order_id uuid PRIMARY KEY DEFAULT exts.uuid_generate_v4(),
-    courier_id uuid NOT NULL,
+    courier_id uuid,
     client_id uuid NOT NULL,
     address_id uuid NOT NULL,
     restaurant_id uuid NOT NULL,
     order_timestamp timestamp NOT NULL,
     delivery_timestamp timestamp,
-    order_amount numeric(14,2) NOT NULL,
-    commission numeric(14,2) GENERATED ALWAYS AS (round(order_amount * 0.10, 2)) STORED NOT NULL,
-    total_amount numeric(15,2) GENERATED ALWAYS AS (order_amount + round(order_amount * 0.10, 2)) STORED NOT NULL,
+    order_amount numeric(7,2) NOT NULL,
+    commission numeric(7,2) GENERATED ALWAYS AS (round(order_amount * 0.10, 2)) STORED NOT NULL,
+    total_amount numeric(8,2) GENERATED ALWAYS AS (order_amount + round(order_amount * 0.10, 2)) STORED NOT NULL,
     status order_status NOT NULL,
     pay_status order_pay_status NOT NULL DEFAULT 'ожидает',
     description text NOT NULL,
@@ -142,9 +152,11 @@ CREATE TABLE "order" (
         REFERENCES client_address (client_id, address_id),
     CONSTRAINT order_restaurant_fk FOREIGN KEY (restaurant_id) REFERENCES restaurant (restaurant_id),
     CONSTRAINT order_client_key UNIQUE (order_id, client_id),
-    CONSTRAINT order_restaurant_key UNIQUE (order_id, restaurant_id),
     CONSTRAINT order_amount_range CHECK (order_amount >= 0 AND order_amount <> 'NaN'::numeric),
     CONSTRAINT order_total_minimum CHECK (total_amount >= 1000),
+    CONSTRAINT order_delivery_courier_required CHECK (
+        status NOT IN ('в_доставке', 'доставлен') OR courier_id IS NOT NULL
+    ),
     CONSTRAINT order_delivery_required CHECK ((status = 'доставлен') = (delivery_timestamp IS NOT NULL)),
     CONSTRAINT order_delivery_chronology CHECK (delivery_timestamp >= order_timestamp),
     CONSTRAINT order_description_present CHECK (description ~ '[^[:space:]]')
@@ -154,7 +166,7 @@ CREATE TABLE payment (
     payment_id uuid PRIMARY KEY DEFAULT exts.uuid_generate_v4(),
     order_id uuid NOT NULL,
     payment_type payment_type NOT NULL,
-    amount numeric(15,2) NOT NULL,
+    amount numeric(8,2) NOT NULL,
     transaction_reference text NOT NULL,
     transaction_timestamp timestamp NOT NULL,
     status payment_status NOT NULL,
@@ -169,10 +181,12 @@ CREATE TABLE order_structure (
     order_id uuid NOT NULL,
     product_id uuid NOT NULL,
     quantity numeric NOT NULL,
+    unit_price numeric(6,2) NOT NULL,
     PRIMARY KEY (order_id, product_id),
     CONSTRAINT order_structure_order_fk FOREIGN KEY (order_id) REFERENCES "order" (order_id),
     CONSTRAINT order_structure_product_fk FOREIGN KEY (product_id) REFERENCES product (product_id),
-    CONSTRAINT order_structure_quantity_range CHECK (quantity > 0 AND quantity < 'Infinity'::numeric)
+    CONSTRAINT order_structure_quantity_range CHECK (quantity > 0 AND quantity < 'Infinity'::numeric),
+    CONSTRAINT order_structure_unit_price_range CHECK (unit_price >= 0 AND unit_price <> 'NaN'::numeric)
 );
 
 CREATE TABLE review (
@@ -185,20 +199,10 @@ CREATE TABLE review (
     description text NOT NULL,
     photo_url text,
     rating numeric(3,2) NOT NULL,
-    reviewed_product_id uuid GENERATED ALWAYS AS (
-        CASE WHEN entity_type = 'блюдо' THEN entity_id END
-    ) STORED,
-    reviewed_restaurant_id uuid GENERATED ALWAYS AS (
-        CASE WHEN entity_type = 'ресторан' THEN entity_id END
-    ) STORED,
     CONSTRAINT review_client_fk FOREIGN KEY (client_id) REFERENCES client (client_id),
     CONSTRAINT review_order_fk FOREIGN KEY (order_id) REFERENCES "order" (order_id),
     CONSTRAINT review_order_client_fk FOREIGN KEY (order_id, client_id)
         REFERENCES "order" (order_id, client_id),
-    CONSTRAINT review_order_product_fk FOREIGN KEY (order_id, reviewed_product_id)
-        REFERENCES order_structure (order_id, product_id),
-    CONSTRAINT review_order_restaurant_fk FOREIGN KEY (order_id, reviewed_restaurant_id)
-        REFERENCES "order" (order_id, restaurant_id),
     CONSTRAINT review_entity_key UNIQUE (order_id, entity_type, entity_id),
     CONSTRAINT review_order_target CHECK (entity_type <> 'заказ' OR entity_id = order_id),
     CONSTRAINT review_rating_range CHECK (rating BETWEEN 1 AND 5),
@@ -210,21 +214,51 @@ CREATE TABLE review (
 CREATE INDEX payment_order_idx ON payment (order_id);
 CREATE INDEX order_structure_product_idx ON order_structure (product_id);
 
--- Новая привязка позиции и смена ресторана блюда должны писать одну строку product.
--- Блокировки без новой версии строки недостаточно при REPEATABLE READ.
-CREATE FUNCTION serialize_position_product() RETURNS trigger
+-- Новая позиция фиксирует цену и создаёт версию строки product. Это сериализует
+-- выбор цены и проверку ресторана с параллельными изменениями меню.
+CREATE FUNCTION capture_position_price() RETURNS trigger
 LANGUAGE plpgsql
 SET search_path TO pg_catalog, storozhev_food
 AS $$
+DECLARE
+    menu_price product.price%TYPE;
 BEGIN
-    UPDATE product SET restaurant_id = restaurant_id WHERE product_id = NEW.product_id;
-    RETURN NULL;
+    IF TG_OP = 'UPDATE' THEN
+        IF (OLD.order_id, OLD.product_id) = (NEW.order_id, NEW.product_id) THEN
+            IF NEW.unit_price IS DISTINCT FROM OLD.unit_price THEN
+                RAISE EXCEPTION 'Цена существующей позиции зафиксирована'
+                    USING ERRCODE = '23514', CONSTRAINT = 'order_structure_unit_price_fixed';
+            END IF;
+            RETURN NEW;
+        END IF;
+
+        -- UPDATE ключа создаёт новую привязку. Не переносим старый снимок цены.
+        IF NEW.unit_price IS NOT DISTINCT FROM OLD.unit_price THEN
+            NEW.unit_price := NULL;
+        END IF;
+    END IF;
+
+    UPDATE product SET restaurant_id = restaurant_id WHERE product_id = NEW.product_id
+    RETURNING price INTO menu_price;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Блюдо % для позиции заказа не существует', NEW.product_id
+            USING ERRCODE = '23503', CONSTRAINT = 'order_structure_product_fk';
+    END IF;
+
+    IF NEW.unit_price IS NULL THEN
+        NEW.unit_price := menu_price;
+    ELSIF NEW.unit_price <> menu_price THEN
+        RAISE EXCEPTION 'Цена новой позиции не совпадает с ценой блюда %', NEW.product_id
+            USING ERRCODE = '23514', CONSTRAINT = 'order_structure_unit_price_matches_menu';
+    END IF;
+    RETURN NEW;
 END;
 $$;
 
-CREATE TRIGGER order_structure_serialize_product
-    AFTER INSERT OR UPDATE OF order_id, product_id ON order_structure
-    FOR EACH ROW EXECUTE FUNCTION serialize_position_product();
+CREATE TRIGGER order_structure_capture_price
+    BEFORE INSERT OR UPDATE OF order_id, product_id, unit_price ON order_structure
+    FOR EACH ROW EXECUTE FUNCTION capture_position_price();
 
 CREATE FUNCTION check_product_restaurant() RETURNS trigger
 LANGUAGE plpgsql
@@ -260,6 +294,7 @@ DECLARE
     affected_order_id uuid;
     current_order "order"%ROWTYPE;
     expected_pay_status order_pay_status;
+    expected_order_amount numeric;
 BEGIN
     IF TG_OP = 'DELETE' THEN
         order_ids := ARRAY[OLD.order_id];
@@ -272,7 +307,7 @@ BEGIN
     FOR affected_order_id IN
         SELECT id FROM unnest(order_ids) AS ids(id) ORDER BY id
     LOOP
-        -- Новая версия сериализует проверки параллельных изменений дочерних строк.
+        -- Новая версия сериализует изменения позиций, платежей и целей отзывов.
         UPDATE "order" AS o SET pay_status = o.pay_status
         WHERE o.order_id = affected_order_id
         RETURNING o.* INTO current_order;
@@ -281,7 +316,10 @@ BEGIN
             CONTINUE;
         END IF;
 
-        IF NOT EXISTS (SELECT 1 FROM order_structure WHERE order_id = affected_order_id) THEN
+        SELECT round(sum(quantity * unit_price), 2) INTO expected_order_amount
+        FROM order_structure WHERE order_id = affected_order_id;
+
+        IF expected_order_amount IS NULL THEN
             RAISE EXCEPTION 'Заказ % должен содержать хотя бы одну позицию', affected_order_id
                 USING ERRCODE = '23514', CONSTRAINT = 'order_requires_position';
         END IF;
@@ -318,6 +356,28 @@ BEGIN
             RAISE EXCEPTION 'Сумма попытки оплаты не равна итогу заказа %', affected_order_id
                 USING ERRCODE = '23514', CONSTRAINT = 'payment_matches_order_total';
         END IF;
+
+        IF EXISTS (
+            SELECT 1
+            FROM review r
+            WHERE r.order_id = affected_order_id
+              AND (
+                  (r.entity_type = 'ресторан' AND r.entity_id <> current_order.restaurant_id)
+                  OR (r.entity_type = 'блюдо' AND NOT EXISTS (
+                      SELECT 1 FROM order_structure os
+                      WHERE os.order_id = r.order_id AND os.product_id = r.entity_id
+                  ))
+              )
+        ) THEN
+            RAISE EXCEPTION 'Цель отзыва не входит в заказ %', affected_order_id
+                USING ERRCODE = '23514', CONSTRAINT = 'review_target_in_order';
+        END IF;
+
+        IF current_order.order_amount <> expected_order_amount THEN
+            RAISE EXCEPTION 'Стоимость заказа % должна равняться % по сохранённым ценам',
+                affected_order_id, expected_order_amount
+                USING ERRCODE = '23514', CONSTRAINT = 'order_amount_matches_positions';
+        END IF;
     END LOOP;
     RETURN NULL;
 END;
@@ -340,7 +400,7 @@ CREATE CONSTRAINT TRIGGER order_check_update
     EXECUTE FUNCTION check_order_integrity();
 
 CREATE CONSTRAINT TRIGGER order_structure_check_order
-    AFTER INSERT OR UPDATE OF order_id, product_id OR DELETE ON order_structure
+    AFTER INSERT OR UPDATE OF order_id, product_id, quantity, unit_price OR DELETE ON order_structure
     DEFERRABLE INITIALLY DEFERRED
     FOR EACH ROW EXECUTE FUNCTION check_order_integrity();
 
@@ -348,6 +408,21 @@ CREATE CONSTRAINT TRIGGER payment_check_order
     AFTER INSERT OR UPDATE OF order_id, amount, status OR DELETE ON payment
     DEFERRABLE INITIALLY DEFERRED
     FOR EACH ROW EXECUTE FUNCTION check_order_integrity();
+
+CREATE CONSTRAINT TRIGGER review_check_order_insert
+    AFTER INSERT ON review
+    DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION check_order_integrity();
+
+CREATE CONSTRAINT TRIGGER review_check_order_update
+    AFTER UPDATE ON review
+    DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW WHEN (
+        OLD.order_id IS DISTINCT FROM NEW.order_id
+        OR OLD.entity_type IS DISTINCT FROM NEW.entity_type
+        OR OLD.entity_id IS DISTINCT FROM NEW.entity_id
+    )
+    EXECUTE FUNCTION check_order_integrity();
 
 -- TRUNCATE не вызывает строчные триггеры DELETE.
 CREATE FUNCTION check_order_after_truncate() RETURNS trigger
